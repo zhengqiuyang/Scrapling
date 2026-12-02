@@ -48,8 +48,9 @@ def _request_details(record: Response, part: NetworkPart) -> NetworkRequestModel
             result.note = "Headers are partial; full headers unavailable."
         return result
     body = record.meta["request_body"] if part == "request_body" else record.body
-    if part == "response_body" and record.meta.get("body_note"):
-        result.note = record.meta["body_note"]
+    note_key = "request_body_note" if part == "request_body" else "body_note"
+    if record.meta.get(note_key):
+        result.note = record.meta[note_key]
     elif body is None:
         result.note = "Body is absent."
     elif body and not ResponseFactory._text_content(headers):

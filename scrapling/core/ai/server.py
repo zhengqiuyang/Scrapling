@@ -1047,7 +1047,7 @@ class ScraplingMCPServer:
 4. Fetch tools use `css_selector` to reduce output. HTML/Markdown/text return all matches; snapshots require one match or no selector for the whole page.
 5. Session options persist from opening; fetch options apply per call, with schema defaults.
 6. Each browser session uses one page; finish each call before starting the next in that session.
-7. Network history capturing omits failed/unfinished requests. Limits: 1000 requests and 20 MiB of saved response bodies; oldest records are removed first. Response bodies over 1 MiB are skipped.
+7. Network history capturing omits failed/unfinished requests. Limits: 1000 requests and 20 MiB of saved request and response bodies; oldest records are removed first. Bodies over 1 MiB are skipped.
 8. For challenges that have a slider with changing speed, don't release the mouse click without checking the page first to see if mouse adjustment needed before releasing. Keep repeating until you are certain.""",
         }
         if self._auth_token:

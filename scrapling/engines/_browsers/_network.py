@@ -66,17 +66,32 @@ class NetworkRecorder:
             )
             self._store(request, response, generation, context, listeners)
 
+    @staticmethod
+    def _record_body_bytes(record: Response) -> int:
+        request_body = record.meta.get("request_body")
+        return len(record.body) + (len(request_body) if isinstance(request_body, (bytes, bytearray, memoryview)) else 0)
+
     def _store(self, request: Any, response: Response, generation: int, context: Any, listeners: Dict) -> None:
         if generation != self._generation or self._contexts.get(context) is not listeners:
             return
         self.last_id += 1
-        response.meta.update(
-            network_id=self.last_id, resource_type=request.resource_type, request_body=request.post_data_buffer
-        )
+        request_body = request.post_data_buffer
+        request_body_note: Optional[str] = None
+        if request_body is not None and len(request_body) > MAX_BODY_BYTES:
+            request_body = None
+            request_body_note = "too large; not saved."
+        meta_updates: Dict[str, Any] = {
+            "network_id": self.last_id,
+            "resource_type": request.resource_type,
+            "request_body": request_body,
+        }
+        if request_body_note is not None:
+            meta_updates["request_body_note"] = request_body_note
+        response.meta.update(meta_updates)
         self._records[self.last_id] = response
-        self._body_bytes += len(response.body)
+        self._body_bytes += self._record_body_bytes(response)
         while len(self._records) > self.max_requests or self._body_bytes > MAX_TOTAL_BODY_BYTES:
-            self._body_bytes -= len(self._records.popitem(last=False)[1].body)
+            self._body_bytes -= self._record_body_bytes(self._records.popitem(last=False)[1])
             self.dropped_count += 1
 
     def get(self, request_id: int) -> Optional[Response]:

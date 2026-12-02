@@ -215,7 +215,9 @@ async def test_unreadable_response_keeps_headers_and_reports_unavailable(asynchr
 @pytest.mark.asyncio
 @pytest.mark.parametrize("asynchronous", [False, True])
 async def test_non_text_records_keep_metadata_without_using_body_budget(monkeypatch, asynchronous):
-    monkeypatch.setattr(_network, "MAX_TOTAL_BODY_BYTES", 8)
+    # Saved request bodies (3 x 9 bytes) count toward the budget alongside text response bodies (2 x 4 bytes),
+    # while non-text response bodies are skipped and add 0 bytes.
+    monkeypatch.setattr(_network, "MAX_TOTAL_BODY_BYTES", 35)
     network, context = recorder(asynchronous=asynchronous)
     await finish(context, request(body=b"1234", asynchronous=asynchronous))
     for request_id, content_type in enumerate(("application/octet-stream", "application/x-custom", None), start=2):
@@ -624,3 +626,41 @@ async def test_saved_native_bytes_and_text_encoding_remain_valid_after_detach(as
     assert record.encoding == encoding
     assert record.get_all_text().strip() == expected
     assert "body_note" not in record.meta
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_oversized_request_body_is_skipped_and_noted_without_using_budget(monkeypatch, asynchronous):
+    monkeypatch.setattr(_network, "MAX_BODY_BYTES", 4)
+    monkeypatch.setattr(_network, "MAX_TOTAL_BODY_BYTES", 4)
+    network, context = recorder(asynchronous=asynchronous)
+    native = request(method="POST", body=b"resp", asynchronous=asynchronous)
+    native.post_data_buffer = b"12345"
+    await finish(context, native)
+    record = network.get(1)
+    assert record is not None
+    assert record.body == b"resp"
+    assert record.meta == {
+        "network_id": 1,
+        "resource_type": "fetch",
+        "request_body": None,
+        "request_body_note": "too large; not saved.",
+    }
+    assert network._body_bytes == len(b"resp") and network.dropped_count == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_combined_request_and_response_body_budget_evicts_oldest_and_resets(monkeypatch, asynchronous):
+    monkeypatch.setattr(_network, "MAX_BODY_BYTES", 10)
+    monkeypatch.setattr(_network, "MAX_TOTAL_BODY_BYTES", 10)
+    network, context = recorder(asynchronous=asynchronous)
+    for req_body, resp_body in ((b"aaaa", b"bb"), (b"cccc", b"dd"), (b"eeee", b"ff")):
+        native = request(method="POST", body=resp_body, asynchronous=asynchronous)
+        native.post_data_buffer = req_body
+        await finish(context, native)
+    assert [record.meta["network_id"] for record in network.search()] == [3]
+    assert network.dropped_count == 2
+    assert network._body_bytes == len(b"eeee") + len(b"ff")
+    network.clear()
+    assert network._body_bytes == 0 and network.dropped_count == 0

@@ -782,6 +782,32 @@ async def test_network_body_note_does_not_replace_other_saved_parts(error: Excep
 
 
 @pytest.mark.asyncio
+async def test_oversized_request_body_reports_note_while_preserving_response_body(monkeypatch) -> None:
+    monkeypatch.setattr("scrapling.engines._browsers._network.MAX_BODY_BYTES", 4)
+    server, network, context = _recording_server()
+    native = _native_request("/api/big-upload")
+    native.method = "POST"
+    native.post_data_buffer = b"12345"
+    native.headers = {"content-type": "text/plain"}
+    native.all_headers.return_value = native.headers.copy()
+    native.existing_response.headers = {"content-type": "text/plain"}
+    native.existing_response.all_headers.return_value = native.existing_response.headers.copy()
+    native.existing_response.body.return_value = b"ok"
+    await network._contexts[context]["requestfinished"](native)
+    network._detach()
+
+    async with Client(server._build_server("127.0.0.1", 8000)) as client:
+        req_res = await client.call_tool(
+            "browser_network_request", {"session_id": "browser", "request_id": 1, "part": "request_body"}
+        )
+        resp_res = await client.call_tool(
+            "browser_network_request", {"session_id": "browser", "request_id": 1, "part": "response_body"}
+        )
+    assert _detail(req_res) == _detail_info(1, "request_body", note="too large; not saved.")
+    assert _detail(resp_res) == _detail_info(1, "response_body", "ok")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "name, options",
     [
