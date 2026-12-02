@@ -432,6 +432,28 @@ class TestCreateInterceptHandler:
         assert route_tracker.aborted
         assert route_safe.continued
 
+    def test_blocks_trailing_dot_mixed_case_and_idna_variants(self):
+        handler = create_intercept_handler(
+            disable_resources=False,
+            blocked_domains={"Blocked.Example.", "bücher.example", "", ".", "   "},
+        )
+        for url in (
+            "https://blocked.example./path",
+            "https://SUB.BLOCKED.EXAMPLE./path",
+            "https://xn--bcher-kva.example./path",
+        ):
+            route = _MockRoute(url)
+            handler(route)
+            assert route.aborted, url
+
+        safe_route = _MockRoute("https://notblocked.example./path")
+        handler(safe_route)
+        assert safe_route.continued
+
+        plain_route = _MockRoute("https://safe.org/page")
+        handler(plain_route)
+        assert plain_route.continued
+
 
 class TestCreateAsyncInterceptHandler:
     """Test the unified async route handler factory."""
@@ -471,6 +493,25 @@ class TestCreateAsyncInterceptHandler:
         await handler(route)
         assert route.continued
 
+    @pytest.mark.asyncio
+    async def test_blocks_trailing_dot_mixed_case_and_idna_variants(self):
+        handler = create_async_intercept_handler(
+            disable_resources=False,
+            blocked_domains={"Blocked.Example.", "bücher.example", "", ".", "   "},
+        )
+        for url in (
+            "https://blocked.example./path",
+            "https://SUB.BLOCKED.EXAMPLE./path",
+            "https://xn--bcher-kva.example./path",
+        ):
+            route = _AsyncMockRoute(url)
+            await handler(route)
+            assert route.aborted, url
+
+        safe_route = _AsyncMockRoute("https://notblocked.example./path")
+        await handler(safe_route)
+        assert safe_route.continued
+
 
 class TestIsDomainBlocked:
     """Test the frozenset-based domain matching helper."""
@@ -503,6 +544,15 @@ class TestIsDomainBlocked:
         assert _is_domain_blocked("cdn.ads.com", domains) is True
         assert _is_domain_blocked("tracker.io", domains) is True
         assert _is_domain_blocked("safe.example.com", domains) is False
+
+    def test_canonical_trailing_dot_case_and_idna(self):
+        domains = frozenset({"blocked.example", "xn--bcher-kva.example"})
+        assert _is_domain_blocked("blocked.example.", domains) is True
+        assert _is_domain_blocked("Sub.Blocked.Example..", domains) is True
+        assert _is_domain_blocked("bücher.example.", domains) is True
+        assert _is_domain_blocked("notblocked.example.", domains) is False
+        assert _is_domain_blocked(".", domains) is False
+        assert _is_domain_blocked("", domains) is False
 
 
 class TestAdDomains:

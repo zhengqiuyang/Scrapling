@@ -19,24 +19,49 @@ class ProxyDict(Struct):
     password: str = ""
 
 
-def _is_domain_blocked(hostname: str, domains: frozenset) -> bool:
+def _normalize_domain(domain: str) -> str:
+    """Canonicalize a domain name (strip whitespace, lowercase, strip trailing dots, IDNA ASCII)."""
+    normalized = domain.strip().lower().rstrip(".")
+    if not normalized:
+        return ""
+    if not normalized.isascii():
+        try:
+            normalized = normalized.encode("idna").decode("ascii").lower().rstrip(".")
+        except UnicodeError:
+            pass
+    return normalized
+
+
+def _normalize_blocked_domains(blocked_domains: Optional[Set[str]]) -> frozenset[str]:
+    """Normalize configured blocked domains into a canonical frozenset."""
+    if not blocked_domains:
+        return frozenset()
+    return frozenset(d for raw in blocked_domains if (d := _normalize_domain(raw)))
+
+
+def _is_domain_blocked(hostname: str, domains: frozenset[str]) -> bool:
     """Check if a hostname matches any blocked domain using O(1) frozenset lookups.
 
     Walks up the hostname's suffix chain: for "tracker.ads.doubleclick.net",
     checks "tracker.ads.doubleclick.net", "ads.doubleclick.net", "doubleclick.net".
 
     :param hostname: The hostname to check.
-    :param domains: A frozenset of blocked domain names.
+    :param domains: A frozenset of normalized blocked domain names.
     :return: True if the hostname or any of its parent domains is in the blocked set.
     """
-    if hostname in domains:
+    if not domains:
+        return False
+    normalized = _normalize_domain(hostname)
+    if not normalized:
+        return False
+    if normalized in domains:
         return True
-    idx = hostname.find(".")
+    idx = normalized.find(".")
     while idx != -1:
-        suffix = hostname[idx + 1 :]
+        suffix = normalized[idx + 1 :]
         if "." in suffix and suffix in domains:
             return True
-        idx = hostname.find(".", idx + 1)
+        idx = normalized.find(".", idx + 1)
     return False
 
 
@@ -48,7 +73,7 @@ def create_intercept_handler(disable_resources: bool, blocked_domains: Optional[
     :return: A sync route handler function.
     """
     disabled_resources = EXTRA_RESOURCES if disable_resources else set()
-    domains = frozenset(blocked_domains) if blocked_domains else frozenset()
+    domains = _normalize_blocked_domains(blocked_domains)
 
     def handler(route: Route):
         if route.request.resource_type in disabled_resources:
@@ -75,7 +100,7 @@ def create_async_intercept_handler(disable_resources: bool, blocked_domains: Opt
     :return: An async route handler function.
     """
     disabled_resources = EXTRA_RESOURCES if disable_resources else set()
-    domains = frozenset(blocked_domains) if blocked_domains else frozenset()
+    domains = _normalize_blocked_domains(blocked_domains)
 
     async def handler(route: async_Route):
         if route.request.resource_type in disabled_resources:
