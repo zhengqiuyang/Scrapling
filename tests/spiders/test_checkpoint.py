@@ -222,6 +222,69 @@ class TestCheckpointManagerOperations:
         assert loaded.requests[0].url == "https://example.com/2"
         assert loaded.seen == {"fp2", "fp3"}
 
+    @pytest.mark.asyncio
+    async def test_save_ignores_preexisting_checkpoint_tmp(self, temp_dir: Path):
+        """Test that a pre-existing checkpoint.tmp is never overwritten or removed."""
+        crawl_dir = temp_dir / "crawl"
+        crawl_dir.mkdir(parents=True)
+        planted_tmp = crawl_dir / "checkpoint.tmp"
+        planted_tmp.write_bytes(b"preexisting-sentinel")
+
+        manager = CheckpointManager(crawl_dir)
+        await manager.save(CheckpointData(requests=[Request("https://example.com/1")], seen={"fp1"}))
+
+        assert planted_tmp.exists()
+        assert planted_tmp.read_bytes() == b"preexisting-sentinel"
+        loaded = await manager.load()
+        assert loaded is not None and loaded.seen == {"fp1"}
+
+    @pytest.mark.asyncio
+    async def test_save_does_not_follow_preexisting_checkpoint_tmp_symlink(self, temp_dir: Path):
+        """Test that a pre-existing checkpoint.tmp symlink never corrupts its target."""
+        import os
+
+        crawl_dir = temp_dir / "crawl"
+        crawl_dir.mkdir(parents=True)
+        outside_target = temp_dir / "outside.txt"
+        outside_target.write_bytes(b"precious-data")
+        planted_link = crawl_dir / "checkpoint.tmp"
+        try:
+            os.symlink(outside_target, planted_link)
+        except OSError as exc:
+            pytest.skip(f"Symlinks not permitted in this environment: {exc}")
+
+        manager = CheckpointManager(crawl_dir)
+        await manager.save(CheckpointData(requests=[Request("https://example.com/1")], seen={"fp1"}))
+
+        assert outside_target.read_bytes() == b"precious-data"
+        assert planted_link.is_symlink()
+        loaded = await manager.load()
+        assert loaded is not None and loaded.seen == {"fp1"}
+
+    @pytest.mark.asyncio
+    async def test_concurrent_saves_and_cleanup_on_replace_error(self, temp_dir: Path, monkeypatch):
+        """Test concurrent saves avoid temp collisions and failed replaces clean up temp files."""
+        import asyncio
+        import os
+
+        crawl_dir = temp_dir / "crawl"
+        manager = CheckpointManager(crawl_dir)
+        data1 = CheckpointData(requests=[Request("https://example.com/1")], seen={"fp1"})
+        data2 = CheckpointData(requests=[Request("https://example.com/2")], seen={"fp2"})
+
+        await asyncio.gather(manager.save(data1), manager.save(data2))
+        loaded = await manager.load()
+        assert loaded is not None and loaded.seen in ({"fp1"}, {"fp2"})
+        assert list(crawl_dir.glob("*.tmp")) == []
+
+        def fail_replace(src, dst):
+            raise OSError("Simulated replace failure")
+
+        monkeypatch.setattr(os, "replace", fail_replace)
+        with pytest.raises(OSError, match="Simulated replace failure"):
+            await manager.save(data1)
+        assert list(crawl_dir.glob("*.tmp")) == []
+
 
 class TestCheckpointManagerEdgeCases:
     """Test edge cases for CheckpointManager."""

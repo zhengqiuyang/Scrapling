@@ -1,4 +1,6 @@
+import os
 import pickle
+import tempfile
 from pathlib import Path
 from dataclasses import dataclass, field
 
@@ -10,6 +12,26 @@ from scrapling.core._types import Set, List, Optional, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from scrapling.spiders.request import Request
+
+
+def _write_checkpoint_atomic(crawldir: Path, checkpoint_path: Path, serialized: bytes) -> None:
+    """Write serialized checkpoint bytes using an exclusive temporary file and atomic replace."""
+    fd, raw_tmp_path = tempfile.mkstemp(prefix=".checkpoint.", suffix=".tmp", dir=crawldir)
+    tmp_path = Path(raw_tmp_path)
+    try:
+        try:
+            file_obj = os.fdopen(fd, "wb")
+        except BaseException:
+            os.close(fd)
+            raise
+        with file_obj as f:
+            f.write(serialized)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, checkpoint_path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 @dataclass
@@ -43,20 +65,17 @@ class CheckpointManager:
         """Save checkpoint data to disk atomically."""
         await self.crawldir.mkdir(parents=True, exist_ok=True)
 
-        temp_path = self._checkpoint_path.with_suffix(".tmp")
-
         try:
             serialized = pickle.dumps(data, protocol=pickle.HIGHEST_PROTOCOL)
-            async with await anyio.open_file(temp_path, "wb") as f:
-                await f.write(serialized)
-
-            await temp_path.replace(self._checkpoint_path)
+            await anyio.to_thread.run_sync(
+                _write_checkpoint_atomic,
+                Path(self.crawldir),
+                Path(self._checkpoint_path),
+                serialized,
+            )
 
             log.info(f"Checkpoint saved: {len(data.requests)} requests, {len(data.seen)} seen URLs")
         except Exception as e:
-            # Clean up temp file if it exists
-            if await temp_path.exists():
-                await temp_path.unlink()
             log.error(f"Failed to save checkpoint: {e}")
             raise
 
