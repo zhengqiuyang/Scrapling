@@ -178,6 +178,44 @@ class TestRequestProperties:
 
         assert r1.update_fingerprint(include_headers=True) == r2.update_fingerprint(include_headers=True)
 
+    def test_fingerprint_include_headers_uses_extra_headers_with_follow(self):
+        """Test extra_headers from Response.follow() affect fingerprints even when headers has referer."""
+        resp = Response(
+            url="https://example.com/list",
+            content=b"",
+            status=200,
+            reason="OK",
+            cookies={},
+            headers={},
+            request_headers={},
+        )
+        resp.request = Request("https://example.com/list")
+        r1 = resp.follow("/item", extra_headers={"Authorization": "Bearer A"})
+        r2 = resp.follow("/item", extra_headers={"Authorization": "Bearer B"})
+
+        assert r1.update_fingerprint(include_headers=True) != r2.update_fingerprint(include_headers=True)
+
+    def test_fingerprint_include_headers_combines_headers_and_extra_headers(self):
+        """Test headers and extra_headers are both combined with case-insensitive keys."""
+        r1 = Request(
+            "https://example.com",
+            headers={"Referer": "https://a.example"},
+            extra_headers={"X-Token": "1"},
+        )
+        r2 = Request(
+            "https://example.com",
+            headers={"Referer": "https://a.example"},
+            extra_headers={"X-Token": "2"},
+        )
+        r3 = Request(
+            "https://example.com",
+            extra_headers={"x-token": "1"},
+            headers={"referer": "https://a.example"},
+        )
+
+        assert r1.update_fingerprint(include_headers=True) != r2.update_fingerprint(include_headers=True)
+        assert r1.update_fingerprint(include_headers=True) == r3.update_fingerprint(include_headers=True)
+
     def test_fingerprint_includes_params(self):
         r1 = Request("https://example.com/p?a=1", params={"skip": 1})
         r2 = Request("https://example.com/p?a=1", params={"skip": 2})

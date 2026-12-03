@@ -121,11 +121,13 @@ class Request:
             data["kwargs"] = tuple(sorted(filtered_kwargs.items()))
 
         if include_headers:
-            headers = self._session_kwargs.get("headers") or self._session_kwargs.get("extra_headers") or {}
             processed_headers = {}
             # Some header normalization
-            for key, value in headers.items():
-                processed_headers[_convert_to_bytes(key.lower()).hex()] = _convert_to_bytes(value).hex()
+            for source in (self._session_kwargs.get("headers"), self._session_kwargs.get("extra_headers")):
+                if not source:
+                    continue
+                for key, value in source.items():
+                    processed_headers[_convert_to_bytes(key.lower()).hex()] = _convert_to_bytes(value).hex()
             data["headers"] = tuple(sorted(processed_headers.items()))
 
         fp = hashlib.sha1(orjson.dumps(data, option=orjson.OPT_SORT_KEYS), usedforsecurity=False).digest()
