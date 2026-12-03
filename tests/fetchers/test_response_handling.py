@@ -1,7 +1,10 @@
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import threading
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from scrapling.fetchers import Fetcher
 from scrapling.parser import Selector
 from scrapling.engines._browsers._base import AsyncSession, SyncSession
 from scrapling.engines.toolbelt.convertor import ResponseFactory, Response
@@ -128,6 +131,98 @@ class TestResponseFactory:
         assert response.status == 200
         assert response.url == "https://example.com"
         assert isinstance(response, Response)
+
+    def test_response_from_curl_converts_history(self):
+        """Test converting curl_cffi redirect history entries into Response objects."""
+        hop1 = Mock(
+            url="https://example.com/start",
+            content=b"",
+            status_code=301,
+            reason="Moved Permanently",
+            encoding="utf-8",
+            cookies={"step": "1"},
+            headers={"Location": "https://example.com/middle"},
+            history=[],
+        )
+        hop1.request = Mock(headers={"X-Hop": "1"}, method="GET")
+
+        hop2 = Mock(
+            url="https://example.com/middle",
+            content=b"",
+            status_code=302,
+            reason="",
+            encoding=None,
+            cookies={},
+            headers={"Location": "https://example.com/final"},
+            history=[],
+        )
+        hop2.request = Mock(headers={"X-Hop": "2"}, method="POST")
+
+        final = Mock(
+            url="https://example.com/final",
+            content=b"<html><body>Final</body></html>",
+            status_code=200,
+            reason="OK",
+            encoding="utf-8",
+            cookies={"session": "abc"},
+            headers={"Content-Type": "text/html"},
+            history=[hop1, hop2],
+        )
+        final.request = Mock(headers={"X-Hop": "3"}, method="GET")
+
+        response = ResponseFactory.from_http_request(final, {"adaptive": False})
+
+        assert len(response.history) == 2
+        assert all(isinstance(item, Response) for item in response.history)
+        assert [(item.url, item.status, item.reason, item.method) for item in response.history] == [
+            ("https://example.com/start", 301, "Moved Permanently", "GET"),
+            ("https://example.com/middle", 302, "Found", "POST"),
+        ]
+        assert [item.request_headers for item in response.history] == [{"X-Hop": "1"}, {"X-Hop": "2"}]
+        assert [item.cookies for item in response.history] == [{"step": "1"}, {}]
+        assert all(item.body == b"" and item.history == [] for item in response.history)
+
+    def test_fetcher_redirect_history_contains_response_objects(self):
+        """Test real redirected Fetcher.get() produces Scrapling Response entries in response.history."""
+
+        class _RedirectHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/start":
+                    self.send_response(301)
+                    self.send_header("Location", "/middle")
+                    self.end_headers()
+                    return
+                if self.path == "/middle":
+                    self.send_response(302)
+                    self.send_header("Location", "/final")
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(b"<html><body>Done</body></html>")
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _RedirectHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{server.server_port}"
+        try:
+            response = Fetcher.get(f"{base}/start", follow_redirects=True)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+        assert response.status == 200
+        assert len(response.history) == 2
+        assert all(isinstance(item, Response) for item in response.history)
+        assert [(item.url, item.status, item.method) for item in response.history] == [
+            (f"{base}/start", 301, "GET"),
+            (f"{base}/middle", 302, "GET"),
+        ]
+        assert response.history[0].body == b""
 
     def test_playwright_page_content_uses_utf8_encoding(self):
         """page.content() returns Unicode, so its encoded bytes are UTF-8."""

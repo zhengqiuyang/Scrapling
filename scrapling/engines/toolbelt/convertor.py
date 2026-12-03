@@ -431,8 +431,33 @@ class ResponseFactory:
             max_body_bytes,
         )
 
-    @staticmethod
-    def from_http_request(response: CurlResponse, parser_arguments: Dict, meta: Optional[Dict] = None) -> Response:
+    @classmethod
+    def _from_curl_response(
+        cls,
+        response: CurlResponse,
+        parser_arguments: Dict,
+        meta: Optional[Dict] = None,
+        history: Optional[list[Response]] = None,
+        _log: bool = True,
+    ) -> Response:
+        return Response(
+            url=response.url,
+            content=response.content,
+            status=response.status_code,
+            reason=response.reason or StatusText.get(response.status_code),
+            encoding=response.encoding or "utf-8",
+            cookies=dict(response.cookies),
+            headers=dict(response.headers),
+            request_headers=dict(response.request.headers) if response.request else {},
+            method=response.request.method if response.request else "GET",
+            history=history or [],
+            meta=meta,
+            _log=_log,
+            **parser_arguments,
+        )
+
+    @classmethod
+    def from_http_request(cls, response: CurlResponse, parser_arguments: Dict, meta: Optional[Dict] = None) -> Response:
         """Takes `curl_cffi` response and generates `Response` object from it.
 
         :param response: `curl_cffi` response object
@@ -440,19 +465,8 @@ class ResponseFactory:
         :param meta: Optional metadata dictionary to attach to the Response.
         :return: A `Response` object that is the same as `Selector` object except it has these added attributes: `status`, `reason`, `cookies`, `headers`, and `request_headers`
         """
-        return Response(
-            **{
-                "url": response.url,
-                "content": response.content,
-                "status": response.status_code,
-                "reason": response.reason,
-                "encoding": response.encoding or "utf-8",
-                "cookies": dict(response.cookies),
-                "headers": dict(response.headers),
-                "request_headers": dict(response.request.headers) if response.request else {},
-                "method": response.request.method if response.request else "GET",
-                "history": response.history,  # https://github.com/lexiforest/curl_cffi/issues/82
-                "meta": meta,
-                **parser_arguments,
-            }
-        )
+        history = [
+            item if isinstance(item, Response) else cls._from_curl_response(item, parser_arguments, _log=False)
+            for item in (response.history or ())
+        ]
+        return cls._from_curl_response(response, parser_arguments, meta=meta, history=history)
