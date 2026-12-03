@@ -9,6 +9,7 @@ from xml.etree.ElementTree import (  # nosec B405 - we only serialize items, not
     indent as indent_tree,
 )
 
+import anyio
 import orjson
 
 from scrapling.core.utils import log
@@ -148,13 +149,21 @@ class CrawlStats:
 
     @property
     def elapsed_seconds(self) -> float:
+        if self.end_time == 0.0:
+            if self.start_time == 0.0:
+                return 0.0
+            try:
+                return max(0.0, anyio.current_time() - self.start_time)
+            except anyio.NoEventLoopError:
+                return 0.0
         return self.end_time - self.start_time
 
     @property
     def requests_per_second(self) -> float:
-        if self.elapsed_seconds == 0:
+        elapsed = self.elapsed_seconds
+        if elapsed <= 0:
             return 0.0
-        return self.requests_count / self.elapsed_seconds
+        return self.requests_count / elapsed
 
     def increment_status(self, status: int) -> None:
         self.response_status_count[f"status_{status}"] = self.response_status_count.get(f"status_{status}", 0) + 1

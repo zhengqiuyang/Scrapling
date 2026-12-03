@@ -4,10 +4,14 @@ import csv
 import json
 import tempfile
 from pathlib import Path
+from unittest.mock import AsyncMock
 from xml.etree import ElementTree  # nosec B405 - only used to read back files these tests just wrote
 
+import anyio
 import pytest
 
+from scrapling.engines.toolbelt.custom import Response
+from scrapling.spiders import Spider
 from scrapling.spiders.result import ItemList, CrawlStats, CrawlResult
 
 
@@ -285,6 +289,60 @@ class TestCrawlStats:
         stats = CrawlStats(start_time=100.0, end_time=150.0)
 
         assert stats.elapsed_seconds == 50.0
+
+    @pytest.mark.asyncio
+    async def test_elapsed_seconds_live_during_async_crawl(self):
+        """Test elapsed_seconds and requests_per_second are positive while crawl is active."""
+        stats = CrawlStats(requests_count=5, start_time=anyio.current_time())
+        await anyio.sleep(0.02)
+
+        assert stats.elapsed_seconds > 0.0
+        assert stats.requests_per_second > 0.0
+        assert stats.to_dict()["elapsed_seconds"] >= 0.0
+
+    def test_elapsed_seconds_without_event_loop_when_end_time_unset(self):
+        """Test elapsed_seconds returns 0.0 synchronously before end_time is recorded."""
+        stats = CrawlStats(requests_count=5, start_time=100.0)
+
+        assert stats.elapsed_seconds == 0.0
+        assert stats.requests_per_second == 0.0
+
+    @pytest.mark.asyncio
+    async def test_spider_stream_stats_non_negative(self):
+        """Test live spider.stats reports non-negative elapsed time during stream()."""
+
+        class _StreamingSpider(Spider):
+            name = "live_stats_spider"
+            start_urls = ["https://example.com/a"]
+
+            def configure_sessions(self, manager):
+                sess = AsyncMock()
+                sess.fetch = AsyncMock(
+                    return_value=Response(
+                        url="https://example.com/a",
+                        content=b"<html>ok</html>",
+                        status=200,
+                        reason="OK",
+                        cookies={},
+                        headers={},
+                        request_headers={},
+                    )
+                )
+                sess._is_alive = True
+                sess.__aenter__ = AsyncMock(return_value=sess)
+                sess.__aexit__ = AsyncMock(return_value=None)
+                manager.add("default", sess)
+
+            async def parse(self, response):
+                yield {"url": response.url}
+
+        spider = _StreamingSpider()
+        seen = 0
+        async for _ in spider.stream():
+            seen += 1
+            assert spider.stats.elapsed_seconds >= 0.0
+            assert spider.stats.requests_per_second >= 0.0
+        assert seen == 1
 
     def test_requests_per_second(self):
         """Test requests_per_second calculation."""
