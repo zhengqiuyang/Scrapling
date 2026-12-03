@@ -359,18 +359,26 @@ class AsyncSession:
 
         async with self._lock:
             page_info = self.page_pool.get_ready_page() if context is None else None
-            if page_info is None and context is None and self.page_pool.pages_count >= self.max_pages:
-                # At max capacity with the persistent context, so wait for a busy page to become ready
+            if page_info is None and self.page_pool.pages_count >= self.max_pages:
+                # At max capacity, wait for a busy page to become ready or a pool slot to free up
                 start_time = time()
-                while time() - start_time < self._max_wait_for_page:
+                while True:
+                    if context is None:
+                        page_info = self.page_pool.get_ready_page()
+                        if page_info is not None or self.page_pool.pages_count < self.max_pages:
+                            break
+                    else:
+                        if (idle_page := self.page_pool.get_ready_page()) is not None:
+                            with suppress(Exception):
+                                await cast(AsyncPage, idle_page.page).close()
+                            self.page_pool.remove_page(idle_page)
+                        if self.page_pool.pages_count < self.max_pages:
+                            break
+                    if time() - start_time >= self._max_wait_for_page:
+                        raise TimeoutError(
+                            f"No pages finished to clear place in the pool within the {self._max_wait_for_page}s timeout period"
+                        )
                     await asyncio_sleep(0.05)
-                    page_info = self.page_pool.get_ready_page()
-                    if page_info is not None:
-                        break
-                else:
-                    raise TimeoutError(
-                        f"No pages finished to clear place in the pool within the {self._max_wait_for_page}s timeout period"
-                    )
 
             if page_info is None:
                 page_info = self.page_pool.add_page(await ctx.new_page())
